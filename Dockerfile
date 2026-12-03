@@ -1,5 +1,5 @@
 # ═══════════════════════════════════════════════════════════════
-#  RACKSEPHNOX · DOCKERFILE (SQLite · Debian · Production)
+#  RACKSEPHNOX · DOCKERFILE (PostgreSQL/Neon · Debian · Production)
 # ═══════════════════════════════════════════════════════════════
 
 # ─── Stage 1: Composer vendor ───
@@ -34,11 +34,11 @@ COPY --from=vendor /usr/bin/composer /usr/local/bin/composer
 # Use mlocati's extension installer for reliable build
 COPY --from=mlocati/php-extension-installer:latest /usr/bin/install-php-extensions /usr/local/bin/
 
-# Install PHP extensions
+# Install PHP extensions (Postgres required, SQLite optional/fallback)
 RUN install-php-extensions \
-        pdo_sqlite \
         pdo_pgsql \
         pgsql \
+        pdo_sqlite \
         bcmath \
         ctype \
         fileinfo \
@@ -59,7 +59,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         zip \
         nginx \
         supervisor \
-        sqlite3 \
         ca-certificates \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
@@ -83,7 +82,7 @@ COPY --from=frontend /app/public/build ./public/build
 # Optimized autoloader
 RUN composer dump-autoload --optimize --classmap-authoritative --no-scripts
 
-# Permissions + create SQLite
+# Permissions + fallback SQLite creation (in case of local testing)
 RUN mkdir -p \
         storage/framework/sessions \
         storage/framework/views \
@@ -107,6 +106,7 @@ RUN chmod +x /usr/local/bin/entrypoint.sh
 
 EXPOSE 10000
 
+# Make sure your Laravel app has a /health route, or change this to /up
 HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
     CMD curl -f http://localhost:10000/health || exit 1
 

@@ -1,19 +1,49 @@
+# Environment & Secrets
 .env
 .env.*
 !.env.example
 
+# Local Databases & Dumps (CRITICAL: Prevents leaking local data)
 database/*.sqlite
 database/*.sqlite-*
+database/*.dump
+*.dump
+*.sql
+neon-backup-*
+
+# Local Migration Scripts
+migrate-sqlite-to-neon.php
+
+# Backups & Archives
+*.bak
+*.backup
+*.old
+*.orig
+*.tar
+*.tar.gz
+backup_migrations/
+
+# Logs & Caches
 storage/logs/*
 storage/framework/cache/*
 storage/framework/sessions/*
 storage/framework/views/*
 bootstrap/cache/*
+*.log
+
+# Node & Vendor
 node_modules
 vendor
+
+# Git & IDE
 .git
 .github
+.vscode
+.idea
+
+# Testing & Docs
+tests
 site
 docs
-tests
-*.log
+README8778wins.md
+machinesframework.txt

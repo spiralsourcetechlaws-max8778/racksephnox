@@ -380,3 +380,11 @@ yarn.lock.bak
 .env.backup
 .env.production
 public/hot
+
+# ───────────────────────────────────────────────────────────────
+# 19. DATABASE DUMPS & MIGRATION SCRIPTS
+# ───────────────────────────────────────────────────────────────
+*.dump
+*.sql
+neon-backup-*
+migrate-sqlite-to-neon.php
