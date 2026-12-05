@@ -121,7 +121,8 @@
                     </div>
                 </div>
 
-                <div id="chart" style="height: 420px; width: 100%; position: relative; touch-action: none;"></div>
+                {{-- CANVAS BACKGROUND SET TO WHITE --}}
+                <div id="chart" style="height: 420px; width: 100%; position: relative; touch-action: none; background-color: #FFFFFF; border-radius: 8px; overflow: hidden; box-shadow: inset 0 0 0 1px #E2E8F0;"></div>
 
                 <div class="flex justify-between items-center mt-2 gap-2">
                     <div id="chartStatus" class="text-xs text-gold-400 min-h-[18px]">Initialising chart…</div>
@@ -402,40 +403,53 @@
             return;
         }
 
+        // 🜂 HIGH-CONTRAST LIGHT THEME STYLES
         state.chart = klinecharts.init(el.chart, {
             styles: {
                 grid: {
                     show: true,
-                    horizontal: { color: 'rgba(51,65,85,0.35)' },
-                    vertical:   { color: 'rgba(51,65,85,0.35)' },
+                    horizontal: { color: '#F1F5F9' }, // Light slate
+                    vertical:   { color: '#F1F5F9' },
                 },
                 candle: {
                     bar: {
-                        upColor:   '#26A69A', downColor: '#EF5350',
-                        upBorderColor: '#26A69A', downBorderColor: '#EF5350',
-                        upWickColor:   '#26A69A', downWickColor:   '#EF5350',
+                        upColor:   '#10B981', downColor: '#EF4444', // Vibrant Green / Red
+                        upBorderColor: '#10B981', downBorderColor: '#EF4444',
+                        upWickColor:   '#10B981', downWickColor:   '#EF4444',
                     },
                     priceMark: {
-                        last: { show: true, upColor: '#26A69A', downColor: '#EF5350',
-                                text: { color: '#0F172A', size: 11 } },
+                        last: { show: true, upColor: '#10B981', downColor: '#EF4444',
+                                text: { color: '#FFFFFF', size: 11 } },
                         high: { show: false }, low: { show: false },
                     },
                 },
                 xAxis: {
-                    axisLine: { color: 'rgba(212,175,55,0.3)' },
-                    tickLine: { color: 'rgba(212,175,55,0.3)' },
-                    tickText: { color: '#D4AF37', size: 11 },
+                    axisLine: { color: '#CBD5E1' }, // Slate-300
+                    tickLine: { color: '#CBD5E1' },
+                    tickText: { color: '#475569', size: 11 }, // Slate-600
                 },
                 yAxis: {
-                    axisLine: { color: 'rgba(212,175,55,0.3)' },
-                    tickLine: { color: 'rgba(212,175,55,0.3)' },
-                    tickText: { color: '#D4AF37', size: 11 },
+                    axisLine: { color: '#CBD5E1' },
+                    tickLine: { color: '#CBD5E1' },
+                    tickText: { color: '#475569', size: 11 },
                 },
                 crosshair: {
-                    horizontal: { line: { color: '#D4AF37', style: 'dashed' },
-                                  text: { backgroundColor: '#D4AF37', color: '#0F172A' } },
-                    vertical:   { line: { color: '#D4AF37', style: 'dashed' },
-                                  text: { backgroundColor: '#D4AF37', color: '#0F172A' } },
+                    horizontal: { line: { color: '#94A3B8', style: 'dashed' },
+                                  text: { backgroundColor: '#475569', color: '#FFFFFF' } },
+                    vertical:   { line: { color: '#94A3B8', style: 'dashed' },
+                                  text: { backgroundColor: '#475569', color: '#FFFFFF' } },
+                },
+                indicator: {
+                    lines: [
+                        { color: '#3B82F6', size: 1 }, // Blue
+                        { color: '#F59E0B', size: 1 }, // Amber
+                        { color: '#8B5CF6', size: 1 }, // Purple
+                        { color: '#EC4899', size: 1 }, // Pink
+                        { color: '#06B6D4', size: 1 }, // Cyan
+                    ],
+                    bars: [
+                        { upColor: 'rgba(16, 185, 129, 0.6)', downColor: 'rgba(239, 68, 68, 0.6)', noChangeColor: '#CBD5E1' }
+                    ],
                 },
             },
             timezone: CONFIG.timezone,
@@ -464,7 +478,6 @@
         handleResize();
         window.addEventListener('resize', debounce(handleResize, 120));
 
-        // 🜂 OBSERVER: Ensure the chart resizes when the container is ready
         if (window.ResizeObserver) {
             const ro = new ResizeObserver(() => {
                 if (!state.chart || !el.chart) return;
@@ -528,7 +541,6 @@
 
             if (!mapped.length) throw new Error('No valid candles');
 
-            // 🜂 FORCE RENDER: Apply data and scroll to the latest candle
             setTimeout(() => {
                 state.chart.applyNewData(mapped);
                 state.chart.scrollToRealTime();
