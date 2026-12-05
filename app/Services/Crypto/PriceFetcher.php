@@ -17,9 +17,6 @@ class PriceFetcher
         $this->api = $this->config['default'];
     }
 
-    /**
-     * Fetch current prices for all supported coins
-     */
     public function fetchAll()
     {
         $supported = $this->config['supported'];
@@ -38,7 +35,7 @@ class PriceFetcher
         }
 
         $prices = $response->json();
-        $kesRate = $this->getUsdToKesRate(); // You can implement this or use a fixed rate
+        $kesRate = $this->getUsdToKesRate();
 
         foreach ($this->config['supported'] as $symbol => $id) {
             if (isset($prices[$id])) {
@@ -62,7 +59,7 @@ class PriceFetcher
 
     protected function getUsdToKesRate()
     {
-        // You could fetch from a forex API or use a fixed rate
-        return 130; // Example: 1 USD = 130 KES
+        // 🜂 Read the live dynamic rate set by RecordBtcPrice command
+        return (float) Cache::get('usd_kes_rate', 130);
     }
 }

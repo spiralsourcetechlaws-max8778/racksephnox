@@ -10,6 +10,18 @@ class Kernel extends ConsoleKernel
     protected function schedule(Schedule $schedule): void
     {
         // ============================================================
+        // CRYPTO & TRADING SYNC (The Global Market Resonance)
+        // ============================================================
+        // Fetch live BTC price every minute (updates Cache & broadcasts event)
+        $schedule->command('trading:record-btc-price')->everyMinute()->withoutOverlapping();
+        
+        // Sync altcoin prices from CoinGecko every 5 minutes
+        $schedule->command('crypto:sync-prices')->everyFiveMinutes()->withoutOverlapping();
+        
+        // Sync historical candles from Binance every 5 minutes
+        $schedule->command('trading:sync-candles')->everyFiveMinutes()->withoutOverlapping();
+
+        // ============================================================
         // LOTTERY SCHEDULED JOBS
         // ============================================================
         $schedule->job(new \App\Jobs\Lottery\UpdateTournamentRankings)->everyFiveMinutes();
@@ -23,7 +35,7 @@ class Kernel extends ConsoleKernel
         $schedule->job(new \App\Jobs\Lottery\AwardStreakBonuses)->dailyAt('00:05');
 
         // ============================================================
-        // OTHER JOBS (existing)
+        // HOUSEKEEPING
         // ============================================================
         $schedule->command('cache:prune-stale-tags')->hourly();
     }
