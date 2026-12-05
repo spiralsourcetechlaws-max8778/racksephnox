@@ -311,7 +311,7 @@
     </div>
 </div>
 
-<script src="https://cdn.jsdelivr.net/npm/klinecharts/dist/klinecharts.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/klinecharts@9.8.10/dist/klinecharts.min.js"></script>
 <script>
 (function () {
     'use strict';
@@ -464,10 +464,19 @@
         handleResize();
         window.addEventListener('resize', debounce(handleResize, 120));
 
+        // 🜂 OBSERVER: Ensure the chart resizes when the container is ready
+        if (window.ResizeObserver) {
+            const ro = new ResizeObserver(() => {
+                if (!state.chart || !el.chart) return;
+                state.chart.resize(el.chart.clientWidth, el.chart.clientHeight);
+            });
+            ro.observe(el.chart);
+        }
+
         loadCandles();
         startTimers();
 
-        setTimeout(() => addIndicator('MA', false, [{ calcParams: [7, 25, 99] }]), 400);
+        setTimeout(() => addIndicator('MA', false, [{ calcParams: [5, 10, 30, 60] }]), 400);
     }
 
     let resizeRAF = null;
@@ -519,7 +528,12 @@
 
             if (!mapped.length) throw new Error('No valid candles');
 
-            state.chart.applyNewData(mapped);
+            // 🜂 FORCE RENDER: Apply data and scroll to the latest candle
+            setTimeout(() => {
+                state.chart.applyNewData(mapped);
+                state.chart.scrollToRealTime();
+            }, 100);
+            
             state.candleRetries = 0;
             setConnection('live');
             setStatus(`✅ ${mapped.length} candles · ${state.currentInterval} · ${new Date().toLocaleTimeString('en-KE')}`);
