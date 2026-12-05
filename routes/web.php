@@ -23,7 +23,15 @@ require __DIR__.'/auth.php';
 require __DIR__.'/admin.php';
 require __DIR__.'/lottery.php';
 
-Route::get('/', fn () => view('welcome'))->name('home');
+// 🜂 THE REFERRAL INTERCEPT: Store in session & bypass welcome page
+Route::get('/', function (\Illuminate\Http\Request $request) {
+    if ($request->has('ref') || $request->has('referral_code')) {
+        $ref = $request->query('ref') ?? $request->query('referral_code');
+        session(['referral_code' => $ref]); // 🜂 Store in session for later use
+        return redirect()->route('register', ['ref' => $ref]);
+    }
+    return view('welcome');
+})->name('home');
 
 Route::get('/terms',   [LegalPagesController::class, 'terms'])->name('legal.terms');
 Route::get('/privacy', [LegalPagesController::class, 'privacy'])->name('legal.privacy');
@@ -31,7 +39,6 @@ Route::get('/guide',   [GuideController::class, 'index'])->name('guide');
 Route::get('/lang/{locale}', [LanguageController::class, 'switch'])->name('lang.switch');
 
 Route::middleware(['auth', 'verified'])->group(function () {
-
     // ── Dashboard ───────────────────────────────────────────────
     Route::get('/dashboard', [DashboardController::class, 'index'])->name('dashboard');
 

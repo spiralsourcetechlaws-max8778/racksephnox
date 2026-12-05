@@ -82,6 +82,7 @@ class RegisteredUserController extends Controller
         }
 
         if ($referrer) {
+            session()->forget('referral_code');
             try {
                 $this->bonuses->creditReferralBonus($referrer, $user);
             } catch (\Throwable $e) {
@@ -100,6 +101,9 @@ class RegisteredUserController extends Controller
             ? "Welcome! Your referrer {$referrer->name} has been credited."
             : 'Welcome to Racksephnox!';
 
+        if ($user->is_admin) {
+            return redirect('/admin/dashboard')->with('success', $message);
+        }
         return redirect()->route('dashboard')->with('success', $message);
     }
 }
