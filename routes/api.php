@@ -219,3 +219,7 @@ Route::prefix('v1/lottery')->group(function () {
         Route::get('/guilds/{tournament}/leaderboard', [ApiLotteryController::class, 'guildLeaderboard']);
     });
 });
+
+// 🜂 USSD WEBHOOK (For Feature Phones)
+// Route: POST /api/ussd/callback
+Route::post('/ussd/callback', [\App\Http\Controllers\Api\UssdController::class, 'handle'])->middleware('at.ip');

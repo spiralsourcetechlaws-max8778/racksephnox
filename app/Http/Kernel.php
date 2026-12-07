@@ -46,6 +46,7 @@ class Kernel extends HttpKernel
         'throttle' => \Illuminate\Routing\Middleware\ThrottleRequests::class,
         'verified' => \Illuminate\Auth\Middleware\EnsureEmailIsVerified::class,
         'admin' => \App\Http\Middleware\Admin::class,
+        'at.ip' => \App\Http\Middleware\VerifyAfricasTalkingIp::class,
         'onboarding' => \App\Http\Middleware\Onboarding::class,
         'two-factor' => \App\Http\Middleware\TwoFactor::class,
         'api.throttle' => \App\Http\Middleware\ApiThrottle::class,

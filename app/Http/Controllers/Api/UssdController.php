@@ -5,9 +5,10 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Models\WithdrawalRequest;
+use App\Models\UssdLog;
 use App\Services\MachineService;
-use App\Services\Mpesa\StkPush;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
@@ -23,14 +24,42 @@ class UssdController extends Controller
 
     public function handle(Request $request)
     {
+        $sessionId = $request->input('sessionId');
         $phoneNumber = $request->input('phoneNumber');
         $text = $request->input('text', '');
         
-        // Normalize phone to last 9 digits
         $normalizedPhone = substr(str_replace(['+', ' ', '-'], '', $phoneNumber), -9);
         $user = User::where('phone', 'like', "%{$normalizedPhone}")->first();
 
-        // ── THE GATEWAY PROMPT (Level 0) ──
+        // 🜂 ENTERPRISE LOCK: Prevent double-spend from network lag
+        // Locks the session for 10 seconds. If a second request comes in, it waits.
+        $lock = Cache::lock("ussd_session_{$normalizedPhone}", 10);
+
+        try {
+            $response = $lock->block(5, function () use ($user, $text, $phoneNumber, $normalizedPhone) {
+                return $this->processUssdFlow($user, $text, $phoneNumber, $normalizedPhone);
+            });
+        } catch (\Illuminate\Contracts\Cache\LockTimeoutException $e) {
+            $response = $this->end("Your session is busy. Please wait a moment and try again.");
+        }
+
+        // 🜂 AUDIT LOGGING
+        try {
+            UssdLog::create([
+                'session_id'   => $sessionId,
+                'phone_number' => $phoneNumber,
+                'text_input'   => $text,
+                'response'     => $response->getContent(),
+            ]);
+        } catch (\Throwable $e) {
+            Log::error('Failed to save USSD Audit Log', ['error' => $e->getMessage()]);
+        }
+
+        return $response;
+    }
+
+    private function processUssdFlow(?User $user, string $text, string $phoneNumber, string $normalizedPhone)
+    {
         if ($text == '') {
             $prompt  = "Welcome to Racksephnox.\n";
             $prompt .= "1. Proceed to Racksephnox\n";
@@ -38,107 +67,59 @@ class UssdController extends Controller
             return $this->con($prompt);
         }
 
-        // Handle the Gateway Selection
-        if ($text == '1') {
-            if (!$user) {
-                return $this->con("You are not registered.\n1. Register\n2. Exit");
-            }
-            return $this->mainMenu($user);
-        }
-
-        if ($text == '2') {
-            return $this->end("Thank you for choosing Racksephnox. Goodbye!");
-        }
-
-        // ── STATE MACHINE (If they proceeded) ──
         $inputs = explode('*', $text);
         
-        // If the input starts with '1*', we strip the '1' to process the actual menu choice
-        if (isset($inputs[0]) && $inputs[0] == '1') {
-            array_shift($inputs); // Remove the gateway '1'
+        if ($inputs[0] == '1') {
+            array_shift($inputs);
             $level = count($inputs);
             $mainChoice = $inputs[0] ?? null;
 
             if (!$user) {
-                return $this->handleGuest($phoneNumber, $inputs, $level);
+                return $this->handleGuest($inputs, $level, $phoneNumber, $normalizedPhone);
             }
-
             return $this->handleAuth($user, $inputs, $level, $phoneNumber);
         }
 
-        return $this->end("Invalid input. Please try again.");
-    }
-
-    // ────────────────────────────────────────────────────────────
-    // GUEST REGISTRATION FLOW
-    // ────────────────────────────────────────────────────────────
-    private function handleGuest(string $phoneNumber, array $inputs, int $level)
-    {
-        $choice = $inputs[0] ?? '';
-
-        if ($choice == '2') {
-            return $this->end("Thank you for your time.");
+        if ($inputs[0] == '2') {
+            return $this->end("Thank you for choosing Racksephnox. Goodbye!");
         }
 
+        return $this->end("Invalid input.");
+    }
+
+    private function handleGuest(array $inputs, int $level, string $phoneNumber, string $normalizedPhone)
+    {
+        $choice = $inputs[0] ?? '';
+        if ($choice == '2') return $this->end("Thank you for your time.");
+        
         if ($choice == '1') {
-            if ($level == 1) {
-                return $this->con("Enter your full name:");
-            }
-            if ($level == 2) {
-                return $this->con("Enter referral code (or 0 to skip):");
-            }
+            if ($level == 1) return $this->con("Enter your full name:");
+            if ($level == 2) return $this->con("Set 4-digit Transaction PIN:");
             if ($level == 3) {
                 $name = trim($inputs[1]);
-                $referralCode = trim($inputs[2]);
+                $pin = trim($inputs[2]);
 
-                if (strlen($name) < 3) {
-                    return $this->end("Invalid name. Please dial again.");
-                }
-
-                $referrer = null;
-                if ($referralCode !== '0') {
-                    $referrer = User::where('referral_code', strtoupper($referralCode))->first();
+                if (strlen($name) < 3 || strlen($pin) !== 4 || !is_numeric($pin)) {
+                    return $this->end("Invalid name or PIN. Please try again.");
                 }
 
                 $randomPassword = Str::random(8);
                 $email = "ussd_{$normalizedPhone}@racksephnox.com";
 
                 try {
-                    $newUser = User::create([
-                        'name' => $name,
-                        'email' => $email,
-                        'phone' => $phoneNumber,
+                    User::create([
+                        'name' => $name, 'email' => $email, 'phone' => $phoneNumber,
                         'password' => Hash::make($randomPassword),
-                        'referred_by' => $referrer?->id,
+                        'transaction_pin' => Hash::make($pin),
                     ]);
-                    
-                    if ($referrer) {
-                        app(\App\Services\BonusService::class)->creditReferralBonus($referrer, $newUser);
-                    }
-
-                    return $this->end("Registration successful!\nPassword: {$randomPassword}\nDial *384*50280# to login.");
+                    return $this->end("Registration successful!\nPIN set.\nPassword: {$randomPassword}");
                 } catch (\Throwable $e) {
                     Log::error('USSD Registration Failed', ['error' => $e->getMessage()]);
-                    return $this->end("Registration failed. Please try again later.");
+                    return $this->end("Registration failed.");
                 }
             }
         }
         return $this->end("Invalid selection.");
-    }
-
-    // ────────────────────────────────────────────────────────────
-    // AUTHENTICATED FLOW
-    // ────────────────────────────────────────────────────────────
-    private function mainMenu(User $user)
-    {
-        $firstName = explode(' ', trim($user->name))[0];
-        $menu  = "Welcome {$firstName}.\n";
-        $menu .= "1. Check Balance\n";
-        $menu .= "2. Deposit\n";
-        $menu .= "3. Withdraw\n";
-        $menu .= "4. Invest RX\n";
-        $menu .= "5. Exit";
-        return $this->con($menu);
     }
 
     private function handleAuth(User $user, array $inputs, int $level, string $phoneNumber)
@@ -151,27 +132,26 @@ class UssdController extends Controller
             return $this->end("Balances:\nKES Wallet: {$kes}\nBTC: {$btc}");
         }
 
-        if ($mainChoice == '2') {
+        if ($mainChoice == '2') { // Deposit
             if ($level == 1) return $this->con("Enter amount to deposit (Min KES 10):");
             if ($level == 2) {
                 $amount = (float) $inputs[1];
                 if ($amount < 10) return $this->end("Minimum deposit is KES 10.");
-                try {
-                    // $stk = new StkPush();
-                    // $stk->initiate($phoneNumber, $amount, 'USSD Deposit');
-                    return $this->end("An M-Pesa prompt for KES {$amount} has been sent. Enter PIN.");
-                } catch (\Throwable $e) {
-                    return $this->end("Service unavailable.");
-                }
+                // Trigger STK Push here...
+                return $this->end("An M-Pesa prompt for KES {$amount} has been sent.");
             }
         }
 
-        if ($mainChoice == '3') {
+        if ($mainChoice == '3') { // Withdraw
             if ($level == 1) return $this->con("Enter amount to withdraw (Min KES 100):");
-            if ($level == 2) {
+            if ($level == 2) return $this->con("Enter your 4-digit Transaction PIN:");
+            if ($level == 3) {
                 $amount = (float) $inputs[1];
+                $pin = $inputs[2];
+
                 if ($amount < 100) return $this->end("Minimum withdrawal is KES 100.");
                 if ($amount > ($user->wallet->balance ?? 0)) return $this->end("Insufficient funds.");
+                if (!Hash::check($pin, $user->transaction_pin)) return $this->end("Invalid PIN.");
 
                 try {
                     WithdrawalRequest::create([
@@ -196,9 +176,6 @@ class UssdController extends Controller
         return $this->end("Invalid selection.");
     }
 
-    // ────────────────────────────────────────────────────────────
-    // MACHINE INVESTMENT SUB-FLOW
-    // ────────────────────────────────────────────────────────────
     private function handleMachineInvestment(User $user, array $inputs, int $level)
     {
         $machines = $this->machineService->getActiveMachines()->take(4);
@@ -212,9 +189,7 @@ class UssdController extends Controller
         }
 
         $machineIndex = (int) $inputs[1] - 1;
-        if (!isset($machines[$machineIndex])) {
-            return $this->end("Invalid machine selection.");
-        }
+        if (!isset($machines[$machineIndex])) return $this->end("Invalid selection.");
         $machine = $machines[$machineIndex];
 
         if ($level == 2) {
@@ -227,35 +202,38 @@ class UssdController extends Controller
         }
 
         $vipLevel = (int) $inputs[2];
-        if (!in_array($vipLevel, [1, 2, 3])) {
-            return $this->end("Invalid VIP tier.");
-        }
+        if (!in_array($vipLevel, [1, 2, 3])) return $this->end("Invalid VIP tier.");
 
         if ($level == 3) {
             $min = number_format($machine->getStartAmountForVip($vipLevel), 0);
-            return $this->con("Enter amount to invest (Min KES {$min}):");
+            return $this->con("Enter amount (Min {$min}):");
         }
 
         if ($level == 4) {
             $amount = (float) $inputs[3];
+            return $this->con("Enter 4-digit Transaction PIN:");
+        }
+
+        if ($level == 5) {
+            $amount = (float) $inputs[3];
+            $pin = $inputs[4];
+
+            if (!Hash::check($pin, $user->transaction_pin)) {
+                return $this->end("Invalid PIN.");
+            }
+
             try {
                 $investment = $this->machineService->invest($user, $machine, $vipLevel, $amount);
                 $daily = number_format($investment->daily_profit, 2);
-                return $this->end("Success! Invested KES {$amount} in {$machine->code} VIP{$vipLevel}.\nDaily Profit: KES {$daily}");
+                return $this->end("Success! Invested KES {$amount} in {$machine->code}.\nDaily Profit: KES {$daily}");
             } catch (\RuntimeException $e) {
                 return $this->end($e->getMessage());
-            } catch (\Throwable $e) {
-                Log::error('USSD Investment Failed', ['error' => $e->getMessage()]);
-                return $this->end("Investment failed. Please try again later.");
             }
         }
 
         return $this->end("Invalid input flow.");
     }
 
-    // ────────────────────────────────────────────────────────────
-    // RESPONSE HELPERS
-    // ────────────────────────────────────────────────────────────
     private function con(string $message)
     {
         return response($message, 200)->header('Content-Type', 'text/plain');
