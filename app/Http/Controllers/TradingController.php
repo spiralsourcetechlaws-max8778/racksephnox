@@ -73,9 +73,28 @@ class TradingController extends Controller
 
     public function price()
     {
+        // 🜂 CACHE-FIRST: RecordBtcPrice command refreshes these every 60s.
+        // Never call Binance synchronously — Singapore IPs are filtered.
+        $kes = Cache::get('btc_market_price');
+        $usd = Cache::get('btc_market_price_usd');
+
+        // Fallback 1: DB — the very last recorded price
+        if (!$kes || !$usd) {
+            try {
+                $latest = \App\Models\BtcPriceHistory::latest('recorded_at')->first();
+                if ($latest) {
+                    $kes = $latest->price_kes ?? ($latest->price * 130);
+                    $usd = $latest->price;
+                }
+            } catch (\Throwable $e) {
+                \Log::warning('price() DB fallback failed', ['error' => $e->getMessage()]);
+            }
+        }
+
+        // Fallback 2: last known good value or zero (never 500)
         return response()->json([
-            'price_kes' => $this->engine->getMarketPrice(),
-            'price_usd' => (float) Cache::get('btc_market_price_usd', 0),
+            'price_kes' => (float) ($kes ?? 0),
+            'price_usd' => (float) ($usd ?? 0),
             'timestamp' => now()->toIso8601String(),
         ]);
     }
