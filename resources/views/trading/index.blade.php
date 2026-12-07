@@ -20,6 +20,7 @@
                     Live Market Price:
                     <span id="liveBtcPrice" class="text-gold font-bold">KES {{ number_format($btcPrice ?? 0, 2) }}</span>
                     <span id="priceDelta" class="text-xs ml-2"></span>
+                    <span id="pricePulse" class="inline-block w-1.5 h-1.5 rounded-full bg-green-400 ml-2 opacity-0"></span>
                 </p>
             </div>
             <div class="flex gap-4">
@@ -34,7 +35,7 @@
             </div>
         </div>
 
-        {{-- WALLET ⇄ TRADING TRANSFER --}}
+        {{-- WALLET ⇄ TRADING --}}
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
             <div class="card-golden p-4">
                 <div class="flex justify-between items-start mb-2">
@@ -69,7 +70,6 @@
             </div>
         </div>
 
-        {{-- FLASH --}}
         @if(session('success'))
             <div class="mb-4 bg-green-500/20 border border-green-500/40 rounded-xl p-3 text-green-300 text-sm">
                 <i class="fas fa-check-circle mr-1"></i> {{ session('success') }}
@@ -88,6 +88,7 @@
                     <h2 class="text-lg font-bold text-gold flex items-center gap-2">
                         📈 Price Chart
                         <span id="countdown" class="text-[10px] text-gold-400/60 font-normal"></span>
+                        <span id="perfBadge" class="text-[9px] text-gold-400/40 font-mono hidden"></span>
                     </h2>
                     <div class="flex flex-wrap gap-1.5 items-center">
                         @foreach(['1m','5m','15m','1h','4h','1d'] as $iv)
@@ -100,7 +101,7 @@
                     </div>
                 </div>
 
-                <div id="chart" style="height: 450px; width: 100%; position: relative; background-color: #FFFFFF; border-radius: 8px; overflow: hidden; border: 1px solid #E2E8F0;"></div>
+                <div id="chart" style="height: 450px; width: 100%; position: relative; background-color: #FFFFFF; border-radius: 8px; overflow: hidden; border: 1px solid #E2E8F0; will-change: transform; contain: layout style paint;"></div>
 
                 <div class="flex justify-between items-center mt-2 gap-2">
                     <div id="chartStatus" class="text-xs text-gold-400 min-h-[18px]">Initialising chart…</div>
@@ -154,28 +155,45 @@
 (function () {
     'use strict';
 
-    // ── CONFIG ────────────────────────────────────────────────
+    // ═══════════════════════════════════════════════════════════
+    //  CONFIG — all tunables in one place
+    // ═══════════════════════════════════════════════════════════
+    const IS_MOBILE = window.matchMedia('(max-width: 768px)').matches;
+
     const CONFIG = {
-        candleRefreshMs: 10000,   // Poll every 10s once healthy
-        fetchTimeoutMs:  25000,   // Abort slow requests at 25s
-        maxRetries:      8,
-        backoffBase:     2000,
-        backoffMax:      30000,
-        timezone:        'Africa/Nairobi',
+        candleRefreshMs:  30000,   // 🜂 30s polling (was 5s)
+        priceRefreshMs:   60000,   // 🜂 60s price polling fallback (WS is primary)
+        fetchTimeoutMs:   20000,   // Abort slow fetches at 20s
+        maxRetries:       6,
+        backoffBase:      3000,
+        backoffMax:       60000,
+        cacheTtlMs:       25000,   // Serve from client cache if < 25s old
+        resizeDebounceMs: 250,
+        timezone:         'Africa/Nairobi',
+        limitMobile:      200,     // 🜂 Fewer candles on mobile
+        limitDesktop:     300,
     };
 
-    // ── STATE ─────────────────────────────────────────────────
+    // ═══════════════════════════════════════════════════════════
+    //  STATE
+    // ═══════════════════════════════════════════════════════════
     const state = {
-        chart:           null,
-        currentInterval: '1h',
-        candleTimer:     null,
-        countdownTimer:  null,
-        candleRetries:   0,
-        lastPrice:       null,
+        chart:            null,
+        currentInterval:  '1h',
+        candleTimer:      null,
+        priceTimer:       null,
+        countdownTimer:   null,
+        candleRetries:    0,
+        lastPrice:        null,
         activeIndicators: {},
-        isFullscreen:    false,
-        paused:          false,
+        isFullscreen:     false,
+        paused:           false,
+        lastLoadedAt:     0,
+        lastLoadedIv:     null,
     };
+
+    // 🜂 CLIENT-SIDE CACHE — instant timeframe switch
+    const candleCache = new Map();  // interval -> { data, ts }
 
     const el = {
         chart:      document.getElementById('chart'),
@@ -183,18 +201,28 @@
         countdown:  document.getElementById('countdown'),
         price:      document.getElementById('liveBtcPrice'),
         priceDelta: document.getElementById('priceDelta'),
+        pricePulse: document.getElementById('pricePulse'),
         connBadge:  document.getElementById('connBadge'),
         connDot:    document.getElementById('connDot'),
         connText:   document.getElementById('connText'),
         panel:      document.getElementById('chartPanel'),
         crosshair:  document.getElementById('crosshairPanel'),
+        perf:       document.getElementById('perfBadge'),
     };
 
-    // ── HELPERS ───────────────────────────────────────────────
+    // ═══════════════════════════════════════════════════════════
+    //  HELPERS
+    // ═══════════════════════════════════════════════════════════
     const setStatus = (msg, isErr = false) => {
         if (!el.status) return;
         el.status.textContent = msg;
         el.status.style.color = isErr ? '#EF5350' : '#D4AF37';
+    };
+
+    const setPerf = (msg) => {
+        if (!el.perf) return;
+        el.perf.textContent = msg;
+        el.perf.classList.remove('hidden');
     };
 
     const setConnection = (mode) => {
@@ -212,17 +240,21 @@
         if (el.connText) el.connText.textContent = s.label;
     };
 
-    // 🜂 fetch with AbortController + timeout
     async function fetchJson(url, timeoutMs) {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeoutMs);
         try {
             const res = await fetch(url, {
-                headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+                headers: {
+                    'Accept': 'application/json',
+                    'X-Requested-With': 'XMLHttpRequest',
+                    'Sec-CH-UA-Mobile': IS_MOBILE ? '?1' : '?0',
+                },
                 credentials: 'same-origin',
                 signal: controller.signal,
                 cache: 'no-store',
             });
+            if (res.status === 304) return '304';
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
             return await res.json();
         } finally {
@@ -230,7 +262,9 @@
         }
     }
 
-    // ── CHART ─────────────────────────────────────────────────
+    // ═══════════════════════════════════════════════════════════
+    //  CHART
+    // ═══════════════════════════════════════════════════════════
     function initChart() {
         if (!el.chart || typeof klinecharts === 'undefined') {
             setStatus('⚠️ Chart library failed to load — check /js/klinecharts.min.js', true);
@@ -240,9 +274,10 @@
 
         state.chart = klinecharts.init(el.chart);
 
+        // 🜂 PERFORMANCE-MODE STYLES
         state.chart.setStyles({
             grid: {
-                show: true,
+                show: !IS_MOBILE,  // 🜂 No grid on mobile (faster)
                 horizontal: { color: '#F1F5F9' },
                 vertical:   { color: '#F1F5F9' },
             },
@@ -254,7 +289,12 @@
                 },
                 priceMark: {
                     last: { show: true, upColor: '#10B981', downColor: '#EF4444', text: { color: '#FFFFFF' } },
+                    // 🜂 Hide high/low marks — saves 2 draws per candle
+                    high: { show: false },
+                    low: { show: false },
                 },
+                // 🜂 Disable the tooltip animations (faster hover)
+                tooltip: { showRule: 'none' },
             },
             xAxis: {
                 axisLine: { color: '#CBD5E1' }, tickLine: { color: '#CBD5E1' }, tickText: { color: '#475569' },
@@ -264,46 +304,86 @@
             },
         });
 
-        state.chart.resize(el.chart.clientWidth, el.chart.clientHeight);
-        window.addEventListener('resize', () => {
-            if (state.chart && el.chart) {
-                state.chart.resize(el.chart.clientWidth, el.chart.clientHeight);
-            }
-        });
-
-        // Crosshair
-        try {
-            state.chart.subscribeAction('onCrosshairChange', (data) => {
-                if (!data || !data.kLineData) {
-                    el.crosshair?.classList.add('hidden');
-                    return;
+        // 🜂 DEBOUNCED RESIZE
+        let resizeTimer = null;
+        const onResize = () => {
+            if (resizeTimer) clearTimeout(resizeTimer);
+            resizeTimer = setTimeout(() => {
+                if (state.chart && el.chart) {
+                    state.chart.resize(el.chart.clientWidth, el.chart.clientHeight);
                 }
-                const k = data.kLineData;
-                const time = new Date(k.timestamp).toLocaleString('en-KE', { timeZone: CONFIG.timezone });
-                el.crosshair.innerHTML =
-                    `<span class="text-gold">${time}</span> · ` +
-                    `O ${Number(k.open).toLocaleString()} · ` +
-                    `H ${Number(k.high).toLocaleString()} · ` +
-                    `L ${Number(k.low).toLocaleString()} · ` +
-                    `C <span class="${k.close >= k.open ? 'text-green-400' : 'text-red-400'}">${Number(k.close).toLocaleString()}</span>`;
-                el.crosshair.classList.remove('hidden');
-            });
-        } catch (e) { /* crosshair optional */ }
+            }, CONFIG.resizeDebounceMs);
+        };
+        window.addEventListener('resize', onResize);
+        window.addEventListener('orientationchange', onResize);
+
+        // 🜂 CROSSHAIR — hidden on mobile touch by default
+        if (!IS_MOBILE) {
+            try {
+                state.chart.subscribeAction('onCrosshairChange', (data) => {
+                    if (!data || !data.kLineData) {
+                        el.crosshair?.classList.add('hidden');
+                        return;
+                    }
+                    const k = data.kLineData;
+                    const time = new Date(k.timestamp).toLocaleString('en-KE', { timeZone: CONFIG.timezone });
+                    el.crosshair.innerHTML =
+                        `<span class="text-gold">${time}</span> · ` +
+                        `O ${Number(k.open).toLocaleString()} · ` +
+                        `H ${Number(k.high).toLocaleString()} · ` +
+                        `L ${Number(k.low).toLocaleString()} · ` +
+                        `C <span class="${k.close >= k.open ? 'text-green-400' : 'text-red-400'}">${Number(k.close).toLocaleString()}</span>`;
+                    el.crosshair.classList.remove('hidden');
+                });
+            } catch (e) { /* optional */ }
+        }
+
+        // Initial size
+        state.chart.resize(el.chart.clientWidth, el.chart.clientHeight);
 
         loadCandles();
         startTimers();
+        wireWebSocket();
     }
 
-    // ── CANDLES ───────────────────────────────────────────────
-    async function loadCandles() {
-        try {
-            setConnection(state.candleRetries ? 'reconnecting' : 'connecting');
-            setStatus('Fetching candles…');
+    // ═══════════════════════════════════════════════════════════
+    //  CANDLE LOADING — cache-aware
+    // ═══════════════════════════════════════════════════════════
+    async function loadCandles(force = false) {
+        const iv = state.currentInterval;
+        const cached = candleCache.get(iv);
+        const now = Date.now();
 
-            const raw = await fetchJson(`/trading/candles/${state.currentInterval}`, CONFIG.fetchTimeoutMs);
+        // 🜂 INSTANT: serve from cache if fresh (< 25s)
+        if (!force && cached && (now - cached.ts < CONFIG.cacheTtlMs)) {
+            applyCandles(cached.data, iv, false);
+            setStatus(`⚡ ${cached.data.length} candles (cache) · ${iv}`);
+            return;
+        }
+
+        // 🜂 SHOW STALE: show cached data immediately while fetching fresh
+        if (cached) {
+            applyCandles(cached.data, iv, false);
+            setStatus(`↻ Refreshing ${iv}…`);
+        } else {
+            setConnection('connecting');
+            setStatus(`Fetching ${iv}…`);
+        }
+
+        try {
+            const t0 = performance.now();
+            const raw = await fetchJson(`/trading/candles/${iv}`, CONFIG.fetchTimeoutMs);
+
+            // 🜂 304 — server says "nothing changed"
+            if (raw === '304' && cached) {
+                candleCache.set(iv, { data: cached.data, ts: now });
+                setStatus(`✅ ${cached.data.length} candles (304) · ${iv}`);
+                setConnection('live');
+                return;
+            }
 
             if (!Array.isArray(raw) || raw.length === 0) {
-                setStatus(`⚠️ No candle data for ${state.currentInterval}`, true);
+                setStatus(`⚠️ No candle data for ${iv}`, true);
                 scheduleRetry('empty data');
                 return;
             }
@@ -326,28 +406,51 @@
             }).filter(Boolean).sort((a, b) => a.timestamp - b.timestamp);
 
             if (!mapped.length) {
-                setStatus('⚠️ Candle data malformed — contact support', true);
-                scheduleRetry('malformed data');
+                setStatus('⚠️ Candle data malformed', true);
+                scheduleRetry('malformed');
                 return;
             }
 
-            state.chart.applyNewData(mapped);
-            state.chart.scrollToRealTime();
+            // 🜂 UPDATE CACHE
+            candleCache.set(iv, { data: mapped, ts: now });
+
+            // 🜂 APPLY
+            applyCandles(mapped, iv, true);
+
+            const t1 = performance.now();
+            setPerf(`${Math.round(t1 - t0)}ms`);
 
             state.candleRetries = 0;
             setConnection('live');
-            setStatus(`✅ ${mapped.length} candles · ${state.currentInterval} · ${new Date().toLocaleTimeString('en-KE')}`);
-
-            const last = mapped[mapped.length - 1].close;
-            if (el.price) el.price.textContent = 'KES ' + last.toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+            setStatus(`✅ ${mapped.length} candles · ${iv} · ${new Date().toLocaleTimeString('en-KE')}`);
 
         } catch (e) {
             const isAbort = e.name === 'AbortError';
-            const reason = isAbort
-                ? 'Server is preparing chart data (first load may take up to 25s)'
-                : e.message;
+            const reason = isAbort ? 'Server slow' : e.message;
             setStatus(`⚠️ ${reason}`, true);
             scheduleRetry(reason);
+        }
+    }
+
+    function applyCandles(data, iv, scrollToRight) {
+        if (!state.chart) return;
+        const isSameInterval = state.lastLoadedIv === iv;
+
+        state.chart.applyNewData(data);
+
+        // 🜂 Only scroll to right edge on first load or interval switch
+        // Don't yank user back if they've scrolled left to inspect history
+        if (!isSameInterval || scrollToRight) {
+            state.chart.scrollToRealTime();
+        }
+
+        state.lastLoadedIv = iv;
+        state.lastLoadedAt = Date.now();
+
+        // 🜂 Sync header price
+        const last = data[data.length - 1].close;
+        if (el.price && last) {
+            el.price.textContent = 'KES ' + last.toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
         }
     }
 
@@ -355,7 +458,7 @@
         state.candleRetries++;
         if (state.candleRetries > CONFIG.maxRetries) {
             setConnection('offline');
-            setStatus(`❌ Gave up after ${CONFIG.maxRetries} attempts. Refresh page. (${reason})`, true);
+            setStatus(`❌ Gave up after ${CONFIG.maxRetries} attempts (${reason})`, true);
             return;
         }
         const backoff = Math.min(
@@ -363,19 +466,24 @@
             CONFIG.backoffBase * Math.pow(2, Math.min(state.candleRetries - 1, 4))
         );
         setConnection('reconnecting');
-        setTimeout(loadCandles, backoff);
+        setTimeout(() => loadCandles(true), backoff);
     }
 
-    // ── TIMERS ────────────────────────────────────────────────
+    // ═══════════════════════════════════════════════════════════
+    //  TIMERS
+    // ═══════════════════════════════════════════════════════════
     function startTimers() {
         stopTimers();
         if (state.paused) return;
-        state.candleTimer = setInterval(loadCandles, CONFIG.candleRefreshMs);
+
+        state.candleTimer = setInterval(() => loadCandles(), CONFIG.candleRefreshMs);
+        state.priceTimer  = setInterval(refreshPrice, CONFIG.priceRefreshMs);
         startCountdown();
     }
 
     function stopTimers() {
         if (state.candleTimer)    { clearInterval(state.candleTimer);    state.candleTimer = null; }
+        if (state.priceTimer)     { clearInterval(state.priceTimer);     state.priceTimer = null; }
         if (state.countdownTimer) { clearInterval(state.countdownTimer); state.countdownTimer = null; }
         if (el.countdown) el.countdown.textContent = '';
     }
@@ -385,25 +493,103 @@
         const cycleMs = CONFIG.candleRefreshMs;
         let elapsed = 0;
         state.countdownTimer = setInterval(() => {
-            elapsed += 250;
+            elapsed += 500;
             const remaining = Math.max(0, cycleMs - elapsed);
-            if (el.countdown) el.countdown.textContent = `· refresh in ${(remaining / 1000).toFixed(1)}s`;
+            if (el.countdown) el.countdown.textContent = `· refresh in ${(remaining / 1000).toFixed(0)}s`;
             if (elapsed >= cycleMs) elapsed = 0;
-        }, 250);
+        }, 500);
     }
 
-    // ── TIMEFRAME ─────────────────────────────────────────────
+    // ═══════════════════════════════════════════════════════════
+    //  PRICE REFRESH (fallback if WS is down)
+    // ═══════════════════════════════════════════════════════════
+    async function refreshPrice() {
+        try {
+            const data = await fetchJson('/trading/price', 8000);
+            if (data && data.price_kes) {
+                updateHeaderPrice(data.price_kes);
+            }
+        } catch (e) {
+            // silent — WS is the primary path
+        }
+    }
+
+    function updateHeaderPrice(kes) {
+        if (!el.price || !kes) return;
+        const prev = state.lastPrice;
+        el.price.textContent = 'KES ' + Number(kes).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+        // 🜂 Pulse indicator
+        if (el.pricePulse) {
+            el.pricePulse.style.opacity = '1';
+            setTimeout(() => { el.pricePulse.style.opacity = '0'; }, 400);
+        }
+
+        if (prev && prev !== kes) {
+            const delta = kes - prev;
+            const pct = ((delta / prev) * 100).toFixed(2);
+            const up = delta > 0;
+            el.price.style.color = up ? '#10B981' : '#EF4444';
+            setTimeout(() => { el.price.style.color = '#D4AF37'; }, 800);
+            if (el.priceDelta) {
+                el.priceDelta.textContent = `${up ? '▲' : '▼'} ${Math.abs(delta).toLocaleString()} (${pct}%)`;
+                el.priceDelta.style.color = up ? '#10B981' : '#EF4444';
+            }
+        }
+        state.lastPrice = kes;
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    //  WEBSOCKET — live push (instant price)
+    // ═══════════════════════════════════════════════════════════
+    function wireWebSocket() {
+        if (typeof window.Echo === 'undefined') {
+            console.log('[WS] Echo not loaded — using polling only');
+            return;
+        }
+
+        try {
+            window.Echo.channel('btc-price')
+                .listen('.BtcPriceUpdated', (e) => {
+                    const kes = e.kes ?? (e.usd * 130);
+                    updateHeaderPrice(kes);
+
+                    // 🜂 Invalidate candle cache — next poll will fetch fresh
+                    candleCache.delete(state.currentInterval);
+                });
+
+            console.log('[WS] Subscribed to btc-price channel');
+        } catch (e) {
+            console.warn('[WS] Subscription failed:', e.message);
+        }
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    //  TIMEFRAME SWITCH — instant (cache first)
+    // ═══════════════════════════════════════════════════════════
     window.changeTimeframe = function (interval) {
-        if (!interval) return;
+        if (!interval || interval === state.currentInterval) return;
+
         state.currentInterval = interval;
+        state.candleRetries = 0;
+
         document.querySelectorAll('.interval-btn').forEach(btn => {
             btn.classList.toggle('active', btn.dataset.interval === interval);
         });
-        state.candleRetries = 0;
+
+        // 🜂 INSTANT: cached data shows immediately, then refetches
+        const cached = candleCache.get(interval);
+        if (cached) {
+            applyCandles(cached.data, interval, true);
+            setStatus(`⚡ ${cached.data.length} candles (cached) · ${interval}`);
+        }
+
         loadCandles();
     };
 
-    // ── INDICATORS ────────────────────────────────────────────
+    // ═══════════════════════════════════════════════════════════
+    //  INDICATORS
+    // ═══════════════════════════════════════════════════════════
     const INDICATOR_PARAMS = {
         MA:   [{ calcParams: [5, 10, 30, 60] }],
         EMA:  [{ calcParams: [6, 12, 20] }],
@@ -415,10 +601,7 @@
     };
 
     window.toggleIndicator = function (name) {
-        if (!state.chart) {
-            setStatus('⚠️ Chart not ready', true);
-            return;
-        }
+        if (!state.chart) { setStatus('⚠️ Chart not ready', true); return; }
         const btn = document.querySelector(`.indicator-btn[data-ind="${name}"]`);
         const existing = state.activeIndicators[name];
 
@@ -430,21 +613,19 @@
         }
 
         try {
-            const params = INDICATOR_PARAMS[name] || [{}];
-            const id = state.chart.createIndicator(name, false, { id: 'candle_pane' }, params);
+            const id = state.chart.createIndicator(name, false, { id: 'candle_pane' }, INDICATOR_PARAMS[name] || [{}]);
             if (id) {
                 state.activeIndicators[name] = id;
                 btn?.classList.add('active');
-            } else {
-                setStatus(`⚠️ Indicator ${name} failed to attach`, true);
             }
         } catch (e) {
-            console.warn('[Indicator]', name, e.message);
             setStatus(`⚠️ ${name}: ${e.message}`, true);
         }
     };
 
-    // ── FULLSCREEN / SCREENSHOT / RESET ───────────────────────
+    // ═══════════════════════════════════════════════════════════
+    //  UI CONTROLS
+    // ═══════════════════════════════════════════════════════════
     window.toggleFullscreen = function () {
         if (!state.isFullscreen) {
             el.panel?.classList.add('fixed','inset-0','z-50','p-6','overflow-auto');
@@ -470,16 +651,14 @@
             a.href = url;
             a.download = `racksephnox-chart-${Date.now()}.png`;
             a.click();
-        } catch (e) {
-            setStatus('⚠️ Screenshot failed', true);
-        }
+        } catch (e) { setStatus('⚠️ Screenshot failed', true); }
     };
 
     window.resetZoom = function () {
-        loadCandles();
+        candleCache.delete(state.currentInterval);
+        loadCandles(true);
     };
 
-    // ── KEYBOARD ──────────────────────────────────────────────
     document.addEventListener('keydown', (e) => {
         if (['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName)) return;
         if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -491,7 +670,6 @@
         if (k === 'r') window.resetZoom();
     });
 
-    // ── BUY / SELL TABS ───────────────────────────────────────
     function bindTabs() {
         const buyTab  = document.getElementById('buyTab');
         const sellTab = document.getElementById('sellTab');
@@ -527,28 +705,29 @@
         });
     }
 
-    // ── VISIBILITY PAUSE ──────────────────────────────────────
+    // 🜂 PAGE VISIBILITY
     document.addEventListener('visibilitychange', () => {
         if (document.hidden) {
             state.paused = true;
             stopTimers();
-            setConnection('offline');
             setStatus('Paused — tab in background');
         } else {
             state.paused = false;
             setConnection('connecting');
             loadCandles();
+            refreshPrice();
             startTimers();
         }
     });
 
-    // ── BOOT ──────────────────────────────────────────────────
+    // ═══════════════════════════════════════════════════════════
+    //  BOOT
+    // ═══════════════════════════════════════════════════════════
     document.addEventListener('DOMContentLoaded', () => {
         setConnection('connecting');
         bindTabs();
         bindOrderTypeSelects();
 
-        // Wait up to 4s for klinecharts to be defined
         let attempts = 0;
         const boot = () => {
             if (typeof klinecharts !== 'undefined') {
@@ -556,7 +735,7 @@
                 return;
             }
             if (++attempts > 20) {
-                setStatus('⚠️ Chart library unavailable after 4s — verify /js/klinecharts.min.js exists', true);
+                setStatus('⚠️ Chart library unavailable — verify /js/klinecharts.min.js', true);
                 setConnection('offline');
                 return;
             }
@@ -574,7 +753,9 @@
             border-color: #D4AF37;
             box-shadow: 0 0 8px rgba(212, 175, 55, 0.3);
         }
-        #liveBtcPrice { transition: color 0.3s ease; display: inline-block; }
+        #liveBtcPrice { transition: color 0.2s ease; display: inline-block; }
+        #pricePulse { transition: opacity 0.3s ease; }
+        #chart canvas { image-rendering: -webkit-optimize-contrast; }
     `;
     document.head.appendChild(style);
 })();

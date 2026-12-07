@@ -106,9 +106,30 @@ class TradingController extends Controller
             $interval = '1h';
         }
 
+        // 🜂 Mobile = fewer candles for speed
+        $limit = $request->header('Sec-CH-UA-Mobile') === '?1' ? 200 : 300;
+
         try {
-            $candles = $this->chart->getCandles($this->pair->id, $interval, 500);
-            return response()->json($candles);
+            $candles = $this->chart->getCandles($this->pair->id, $interval, $limit);
+
+            // 🜂 ETag: hash of first + last candle timestamps
+            // Client sends If-None-Match → we return 304 (100 bytes vs 11KB)
+            $first = $candles->first();
+            $last  = $candles->last();
+            $etag  = md5(
+                ($first['time'] ?? 0) . '|' .
+                ($last['time']  ?? 0) . '|' .
+                $interval . '|' .
+                $candles->count()
+            );
+
+            if ($request->header('If-None-Match') === $etag) {
+                return response('', 304)->header('ETag', $etag);
+            }
+
+            return response()->json($candles)
+                ->header('ETag', $etag)
+                ->header('Cache-Control', 'public, max-age=20, stale-while-revalidate=60');
         } catch (\Throwable $e) {
             Log::error('Candles fetch failed', ['interval' => $interval, 'error' => $e->getMessage()]);
             return response()->json([], 500);

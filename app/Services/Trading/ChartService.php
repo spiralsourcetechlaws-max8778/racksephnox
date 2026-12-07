@@ -28,7 +28,7 @@ class ChartService
      * 🜂 REQUEST PATH — must return in < 500ms.
      * No network calls, no heavy syncs. Only DB reads + fast synthetic seed.
      */
-    public function getCandles(int $pairId, string $interval = '1h', int $limit = 500): Collection
+    public function getCandles(int $pairId, string $interval = '1h', int $limit = 300): Collection
     {
         if (!isset($this->intervalSeconds[$interval])) {
             $interval = '1h';
@@ -46,14 +46,14 @@ class ChartService
         $candles = $this->freshCandles($pairId, $interval, $limit);
         if ($candles->count() >= 10) {
             $filled = $this->fillGaps($candles, $interval);
-            Cache::put($cacheKey, $filled, 60);
+            Cache::put($cacheKey, $filled, 120);
             return $filled;
         }
 
         // 3. Aggregate from smaller interval (DB only, < 300ms)
         $aggregated = $this->aggregateFromSmaller($pairId, $interval, $limit);
         if ($aggregated->count() >= 10) {
-            Cache::put($cacheKey, $aggregated, 60);
+            Cache::put($cacheKey, $aggregated, 120);
             return $aggregated;
         }
 
@@ -61,7 +61,7 @@ class ChartService
         $this->seedSyntheticCandles($pairId, $interval, $limit);
         $candles = $this->freshCandles($pairId, $interval, $limit);
         $filled  = $this->fillGaps($candles, $interval);
-        Cache::put($cacheKey, $filled, 60);
+        Cache::put($cacheKey, $filled, 120);
 
         // 5. Queue real Binance sync — OFF the request path
         try {
@@ -293,5 +293,20 @@ class ChartService
             'interval' => $interval,
             'count' => $limit,
         ]);
+    }
+
+    /**
+     * 🜂 Warm cache for all intervals in one call.
+     * Called by scheduler every minute so first user hit is instant.
+     */
+    public function warmCache(int $pairId): void
+    {
+        foreach ($this->intervals as $iv) {
+            try {
+                $this->getCandles($pairId, $iv, 300);
+            } catch (\Throwable $e) {
+                Log::debug('warmCache skip', ['interval' => $iv, 'error' => $e->getMessage()]);
+            }
+        }
     }
 }

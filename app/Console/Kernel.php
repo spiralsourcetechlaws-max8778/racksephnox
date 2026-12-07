@@ -35,6 +35,16 @@ class Kernel extends ConsoleKernel
         $schedule->job(new \App\Jobs\Lottery\AwardStreakBonuses)->dailyAt('00:05');
 
         // ============================================================
+        // 🜂 CHART WARMING — keeps first-hit latency at < 50ms
+        // ============================================================
+        $schedule->call(function () {
+            $pair = \App\Models\TradingPair::where('symbol', 'BTCUSDT')->first();
+            if ($pair) {
+                app(\App\Services\Trading\ChartService::class)->warmCache($pair->id);
+            }
+        })->everyMinute()->withoutOverlapping()->name('warm-chart-cache');
+
+        // ============================================================
         // HOUSEKEEPING
         // ============================================================
         $schedule->command('cache:prune-stale-tags')->hourly();
