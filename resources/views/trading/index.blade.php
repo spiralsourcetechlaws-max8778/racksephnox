@@ -100,7 +100,6 @@
                     </div>
                 </div>
 
-                {{-- CANVAS CONTAINER: Forced White Background & Height --}}
                 <div id="chart" style="height: 450px; width: 100%; position: relative; background-color: #FFFFFF; border-radius: 8px; overflow: hidden; border: 1px solid #E2E8F0;"></div>
 
                 <div class="flex justify-between items-center mt-2 gap-2">
@@ -115,7 +114,6 @@
                 </div>
             </div>
 
-            {{-- ORDER ENTRY (Truncated for brevity, keeps same structure) --}}
             <div class="card-golden p-5">
                 <h2 class="text-lg font-bold text-gold mb-4">⚡ Place Order</h2>
                 <div class="flex gap-2 mb-4">
@@ -156,33 +154,92 @@
 (function () {
     'use strict';
 
-    const CONFIG = { candleRefreshMs: 5000, orderBookRefreshMs: 3000, maxRetries: 10, backoffBase: 1000, backoffMax: 30000, timezone: 'Africa/Nairobi' };
-    const state = { chart: null, currentInterval: '1h', candleTimer: null, countdownTimer: null, candleRetries: 0, lastPrice: null, activeIndicators: {}, paused: false };
-    
+    // ── CONFIG ────────────────────────────────────────────────
+    const CONFIG = {
+        candleRefreshMs: 10000,   // Poll every 10s once healthy
+        fetchTimeoutMs:  25000,   // Abort slow requests at 25s
+        maxRetries:      8,
+        backoffBase:     2000,
+        backoffMax:      30000,
+        timezone:        'Africa/Nairobi',
+    };
+
+    // ── STATE ─────────────────────────────────────────────────
+    const state = {
+        chart:           null,
+        currentInterval: '1h',
+        candleTimer:     null,
+        countdownTimer:  null,
+        candleRetries:   0,
+        lastPrice:       null,
+        activeIndicators: {},
+        isFullscreen:    false,
+        paused:          false,
+    };
+
     const el = {
         chart:      document.getElementById('chart'),
         status:     document.getElementById('chartStatus'),
         countdown:  document.getElementById('countdown'),
         price:      document.getElementById('liveBtcPrice'),
         priceDelta: document.getElementById('priceDelta'),
+        connBadge:  document.getElementById('connBadge'),
+        connDot:    document.getElementById('connDot'),
+        connText:   document.getElementById('connText'),
+        panel:      document.getElementById('chartPanel'),
+        crosshair:  document.getElementById('crosshairPanel'),
     };
 
+    // ── HELPERS ───────────────────────────────────────────────
     const setStatus = (msg, isErr = false) => {
         if (!el.status) return;
         el.status.textContent = msg;
         el.status.style.color = isErr ? '#EF5350' : '#D4AF37';
     };
 
+    const setConnection = (mode) => {
+        const map = {
+            live:         { color: 'bg-green-400',  badge: 'bg-green-500/20 text-green-300',  label: 'LIVE' },
+            connecting:   { color: 'bg-yellow-400', badge: 'bg-yellow-500/20 text-yellow-300', label: 'CONNECTING' },
+            reconnecting: { color: 'bg-orange-400', badge: 'bg-orange-500/20 text-orange-300', label: 'RECONNECTING' },
+            offline:      { color: 'bg-red-500',    badge: 'bg-red-500/20 text-red-300',       label: 'OFFLINE' },
+        };
+        const s = map[mode] || map.connecting;
+        el.connDot?.classList.remove('bg-gray-400','bg-green-400','bg-yellow-400','bg-orange-400','bg-red-500');
+        el.connDot?.classList.add(s.color);
+        el.connBadge?.classList.remove('bg-gray-500/30','bg-green-500/20','bg-yellow-500/20','bg-orange-500/20','bg-red-500/20');
+        el.connBadge?.classList.add(...s.badge.split(' '));
+        if (el.connText) el.connText.textContent = s.label;
+    };
+
+    // 🜂 fetch with AbortController + timeout
+    async function fetchJson(url, timeoutMs) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+            const res = await fetch(url, {
+                headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+                credentials: 'same-origin',
+                signal: controller.signal,
+                cache: 'no-store',
+            });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            return await res.json();
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    // ── CHART ─────────────────────────────────────────────────
     function initChart() {
         if (!el.chart || typeof klinecharts === 'undefined') {
-            setStatus('⚠️ Chart library failed to load', true);
+            setStatus('⚠️ Chart library failed to load — check /js/klinecharts.min.js', true);
+            setConnection('offline');
             return;
         }
 
-        // 🜂 INITIALIZE WITH LIGHT THEME
         state.chart = klinecharts.init(el.chart);
 
-        // 🜂 FORCE STYLES VIA API (v9 requirement)
         state.chart.setStyles({
             grid: {
                 show: true,
@@ -191,92 +248,335 @@
             },
             candle: {
                 bar: {
-                    upColor:   '#10B981', downColor: '#EF4444',
+                    upColor: '#10B981', downColor: '#EF4444',
                     upBorderColor: '#10B981', downBorderColor: '#EF4444',
-                    upWickColor:   '#10B981', downWickColor:   '#EF4444',
+                    upWickColor: '#10B981', downWickColor: '#EF4444',
                 },
                 priceMark: {
                     last: { show: true, upColor: '#10B981', downColor: '#EF4444', text: { color: '#FFFFFF' } },
                 },
             },
             xAxis: {
-                axisLine: { color: '#CBD5E1' },
-                tickLine: { color: '#CBD5E1' },
-                tickText: { color: '#475569' },
+                axisLine: { color: '#CBD5E1' }, tickLine: { color: '#CBD5E1' }, tickText: { color: '#475569' },
             },
             yAxis: {
-                axisLine: { color: '#CBD5E1' },
-                tickLine: { color: '#CBD5E1' },
-                tickText: { color: '#475569' },
+                axisLine: { color: '#CBD5E1' }, tickLine: { color: '#CBD5E1' }, tickText: { color: '#475569' },
             },
         });
 
-        // Ensure the canvas actually fills the white container
         state.chart.resize(el.chart.clientWidth, el.chart.clientHeight);
-        
         window.addEventListener('resize', () => {
-            state.chart.resize(el.chart.clientWidth, el.chart.clientHeight);
+            if (state.chart && el.chart) {
+                state.chart.resize(el.chart.clientWidth, el.chart.clientHeight);
+            }
         });
+
+        // Crosshair
+        try {
+            state.chart.subscribeAction('onCrosshairChange', (data) => {
+                if (!data || !data.kLineData) {
+                    el.crosshair?.classList.add('hidden');
+                    return;
+                }
+                const k = data.kLineData;
+                const time = new Date(k.timestamp).toLocaleString('en-KE', { timeZone: CONFIG.timezone });
+                el.crosshair.innerHTML =
+                    `<span class="text-gold">${time}</span> · ` +
+                    `O ${Number(k.open).toLocaleString()} · ` +
+                    `H ${Number(k.high).toLocaleString()} · ` +
+                    `L ${Number(k.low).toLocaleString()} · ` +
+                    `C <span class="${k.close >= k.open ? 'text-green-400' : 'text-red-400'}">${Number(k.close).toLocaleString()}</span>`;
+                el.crosshair.classList.remove('hidden');
+            });
+        } catch (e) { /* crosshair optional */ }
 
         loadCandles();
         startTimers();
     }
 
+    // ── CANDLES ───────────────────────────────────────────────
     async function loadCandles() {
         try {
-            setStatus('Fetching...');
-            const res = await fetch(`/trading/candles/${state.currentInterval}`, {
-                headers: { 'Accept': 'application/json' },
-                cache: 'no-store'
-            });
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            setConnection(state.candleRetries ? 'reconnecting' : 'connecting');
+            setStatus('Fetching candles…');
 
-            const raw = await res.json();
+            const raw = await fetchJson(`/trading/candles/${state.currentInterval}`, CONFIG.fetchTimeoutMs);
+
             if (!Array.isArray(raw) || raw.length === 0) {
-                setStatus(`⚠️ No candles found.`, true);
+                setStatus(`⚠️ No candle data for ${state.currentInterval}`, true);
+                scheduleRetry('empty data');
                 return;
             }
 
-            // Map raw data to klinecharts format
-            const mapped = raw.map(c => ({
-                timestamp: new Date(c.open_time).getTime(),
-                open:   parseFloat(c.open),
-                high:   parseFloat(c.high),
-                low:    parseFloat(c.low),
-                close:  parseFloat(c.close),
-                volume: parseFloat(c.volume || 0),
-            })).sort((a, b) => a.timestamp - b.timestamp);
+            const mapped = raw.map(c => {
+                const t = c.time ?? c.open_time;
+                if (!t) return null;
+                const ts = typeof t === 'number'
+                    ? (t > 1e12 ? t : t * 1000)
+                    : new Date(String(t).includes('T') ? t : String(t).replace(' ', 'T')).getTime();
+                if (!Number.isFinite(ts)) return null;
+                return {
+                    timestamp: ts,
+                    open:   parseFloat(c.open),
+                    high:   parseFloat(c.high),
+                    low:    parseFloat(c.low),
+                    close:  parseFloat(c.close),
+                    volume: parseFloat(c.volume || 0),
+                };
+            }).filter(Boolean).sort((a, b) => a.timestamp - b.timestamp);
 
-            // 🜂 APPLY DATA
+            if (!mapped.length) {
+                setStatus('⚠️ Candle data malformed — contact support', true);
+                scheduleRetry('malformed data');
+                return;
+            }
+
             state.chart.applyNewData(mapped);
             state.chart.scrollToRealTime();
-            
-            setStatus(`✅ ${mapped.length} candles loaded`);
-            
+
+            state.candleRetries = 0;
+            setConnection('live');
+            setStatus(`✅ ${mapped.length} candles · ${state.currentInterval} · ${new Date().toLocaleTimeString('en-KE')}`);
+
             const last = mapped[mapped.length - 1].close;
-            if (el.price) el.price.textContent = 'KES ' + last.toLocaleString();
+            if (el.price) el.price.textContent = 'KES ' + last.toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
         } catch (e) {
-            console.error(e);
-            setStatus(`⚠️ Retry in 5s...`, true);
-            setTimeout(loadCandles, 5000);
+            const isAbort = e.name === 'AbortError';
+            const reason = isAbort
+                ? 'Server is preparing chart data (first load may take up to 25s)'
+                : e.message;
+            setStatus(`⚠️ ${reason}`, true);
+            scheduleRetry(reason);
         }
     }
 
-    function startTimers() {
-        if (state.candleTimer) clearInterval(state.candleTimer);
-        state.candleTimer = setInterval(loadCandles, CONFIG.candleRefreshMs);
+    function scheduleRetry(reason) {
+        state.candleRetries++;
+        if (state.candleRetries > CONFIG.maxRetries) {
+            setConnection('offline');
+            setStatus(`❌ Gave up after ${CONFIG.maxRetries} attempts. Refresh page. (${reason})`, true);
+            return;
+        }
+        const backoff = Math.min(
+            CONFIG.backoffMax,
+            CONFIG.backoffBase * Math.pow(2, Math.min(state.candleRetries - 1, 4))
+        );
+        setConnection('reconnecting');
+        setTimeout(loadCandles, backoff);
     }
 
+    // ── TIMERS ────────────────────────────────────────────────
+    function startTimers() {
+        stopTimers();
+        if (state.paused) return;
+        state.candleTimer = setInterval(loadCandles, CONFIG.candleRefreshMs);
+        startCountdown();
+    }
+
+    function stopTimers() {
+        if (state.candleTimer)    { clearInterval(state.candleTimer);    state.candleTimer = null; }
+        if (state.countdownTimer) { clearInterval(state.countdownTimer); state.countdownTimer = null; }
+        if (el.countdown) el.countdown.textContent = '';
+    }
+
+    function startCountdown() {
+        if (state.countdownTimer) clearInterval(state.countdownTimer);
+        const cycleMs = CONFIG.candleRefreshMs;
+        let elapsed = 0;
+        state.countdownTimer = setInterval(() => {
+            elapsed += 250;
+            const remaining = Math.max(0, cycleMs - elapsed);
+            if (el.countdown) el.countdown.textContent = `· refresh in ${(remaining / 1000).toFixed(1)}s`;
+            if (elapsed >= cycleMs) elapsed = 0;
+        }, 250);
+    }
+
+    // ── TIMEFRAME ─────────────────────────────────────────────
     window.changeTimeframe = function (interval) {
+        if (!interval) return;
         state.currentInterval = interval;
         document.querySelectorAll('.interval-btn').forEach(btn => {
             btn.classList.toggle('active', btn.dataset.interval === interval);
         });
+        state.candleRetries = 0;
         loadCandles();
     };
 
-    document.addEventListener('DOMContentLoaded', initChart);
+    // ── INDICATORS ────────────────────────────────────────────
+    const INDICATOR_PARAMS = {
+        MA:   [{ calcParams: [5, 10, 30, 60] }],
+        EMA:  [{ calcParams: [6, 12, 20] }],
+        BOLL: [{ calcParams: [20, 2] }],
+        MACD: [{ calcParams: [12, 26, 9] }],
+        RSI:  [{ calcParams: [6, 12, 24] }],
+        KDJ:  [{ calcParams: [9, 3, 3] }],
+        OBV:  [{ calcParams: [30] }],
+    };
+
+    window.toggleIndicator = function (name) {
+        if (!state.chart) {
+            setStatus('⚠️ Chart not ready', true);
+            return;
+        }
+        const btn = document.querySelector(`.indicator-btn[data-ind="${name}"]`);
+        const existing = state.activeIndicators[name];
+
+        if (existing) {
+            state.chart.removeIndicator('candle_pane', existing);
+            delete state.activeIndicators[name];
+            btn?.classList.remove('active');
+            return;
+        }
+
+        try {
+            const params = INDICATOR_PARAMS[name] || [{}];
+            const id = state.chart.createIndicator(name, false, { id: 'candle_pane' }, params);
+            if (id) {
+                state.activeIndicators[name] = id;
+                btn?.classList.add('active');
+            } else {
+                setStatus(`⚠️ Indicator ${name} failed to attach`, true);
+            }
+        } catch (e) {
+            console.warn('[Indicator]', name, e.message);
+            setStatus(`⚠️ ${name}: ${e.message}`, true);
+        }
+    };
+
+    // ── FULLSCREEN / SCREENSHOT / RESET ───────────────────────
+    window.toggleFullscreen = function () {
+        if (!state.isFullscreen) {
+            el.panel?.classList.add('fixed','inset-0','z-50','p-6','overflow-auto');
+            el.panel?.classList.remove('card-golden');
+            state.isFullscreen = true;
+        } else {
+            el.panel?.classList.remove('fixed','inset-0','z-50','p-6','overflow-auto');
+            el.panel?.classList.add('card-golden');
+            state.isFullscreen = false;
+        }
+        setTimeout(() => {
+            if (state.chart && el.chart) {
+                state.chart.resize(el.chart.clientWidth, state.isFullscreen ? window.innerHeight - 120 : 450);
+            }
+        }, 100);
+    };
+
+    window.screenshotChart = function () {
+        if (!state.chart) return;
+        try {
+            const url = state.chart.getConvertPictureUrl(true, 'png');
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `racksephnox-chart-${Date.now()}.png`;
+            a.click();
+        } catch (e) {
+            setStatus('⚠️ Screenshot failed', true);
+        }
+    };
+
+    window.resetZoom = function () {
+        loadCandles();
+    };
+
+    // ── KEYBOARD ──────────────────────────────────────────────
+    document.addEventListener('keydown', (e) => {
+        if (['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName)) return;
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
+        const map = { '1':'1m', '2':'5m', '3':'15m', '4':'1h', '5':'4h', '6':'1d' };
+        if (map[e.key]) { window.changeTimeframe(map[e.key]); return; }
+        const k = e.key.toLowerCase();
+        if (k === 'f') window.toggleFullscreen();
+        if (k === 's') window.screenshotChart();
+        if (k === 'r') window.resetZoom();
+    });
+
+    // ── BUY / SELL TABS ───────────────────────────────────────
+    function bindTabs() {
+        const buyTab  = document.getElementById('buyTab');
+        const sellTab = document.getElementById('sellTab');
+        const buyForm = document.getElementById('buyForm');
+        const sellForm= document.getElementById('sellForm');
+
+        buyTab?.addEventListener('click', () => {
+            buyForm?.classList.remove('hidden');
+            sellForm?.classList.add('hidden');
+            buyTab.classList.remove('bg-green-500/10','text-green-400/60');
+            buyTab.classList.add('bg-green-500/25','text-green-400');
+            sellTab.classList.remove('bg-red-500/25','text-red-400');
+            sellTab.classList.add('bg-red-500/10','text-red-400/60');
+        });
+        sellTab?.addEventListener('click', () => {
+            sellForm?.classList.remove('hidden');
+            buyForm?.classList.add('hidden');
+            sellTab.classList.remove('bg-red-500/10','text-red-400/60');
+            sellTab.classList.add('bg-red-500/25','text-red-400');
+            buyTab.classList.remove('bg-green-500/25','text-green-400');
+            buyTab.classList.add('bg-green-500/10','text-green-400/60');
+        });
+    }
+
+    function bindOrderTypeSelects() {
+        document.querySelectorAll('.order-type-select').forEach(sel => {
+            sel.addEventListener('change', function () {
+                const form = this.closest('form');
+                if (!form) return;
+                const show = ['limit','stop'].includes(this.value);
+                form.querySelectorAll('.limit-fields').forEach(el => el.classList.toggle('hidden', !show));
+            });
+        });
+    }
+
+    // ── VISIBILITY PAUSE ──────────────────────────────────────
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) {
+            state.paused = true;
+            stopTimers();
+            setConnection('offline');
+            setStatus('Paused — tab in background');
+        } else {
+            state.paused = false;
+            setConnection('connecting');
+            loadCandles();
+            startTimers();
+        }
+    });
+
+    // ── BOOT ──────────────────────────────────────────────────
+    document.addEventListener('DOMContentLoaded', () => {
+        setConnection('connecting');
+        bindTabs();
+        bindOrderTypeSelects();
+
+        // Wait up to 4s for klinecharts to be defined
+        let attempts = 0;
+        const boot = () => {
+            if (typeof klinecharts !== 'undefined') {
+                initChart();
+                return;
+            }
+            if (++attempts > 20) {
+                setStatus('⚠️ Chart library unavailable after 4s — verify /js/klinecharts.min.js exists', true);
+                setConnection('offline');
+                return;
+            }
+            setTimeout(boot, 200);
+        };
+        boot();
+    });
+
+    // Active-button style
+    const style = document.createElement('style');
+    style.textContent = `
+        .interval-btn.active, .indicator-btn.active {
+            background: rgba(212, 175, 55, 0.3);
+            color: #FFD700;
+            border-color: #D4AF37;
+            box-shadow: 0 0 8px rgba(212, 175, 55, 0.3);
+        }
+        #liveBtcPrice { transition: color 0.3s ease; display: inline-block; }
+    `;
+    document.head.appendChild(style);
 })();
 </script>
 @endsection

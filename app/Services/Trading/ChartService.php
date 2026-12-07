@@ -6,6 +6,7 @@ use App\Models\TradingCandle;
 use App\Models\TradingPair;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -23,6 +24,10 @@ class ChartService
         '1d'  => 86400,
     ];
 
+    /**
+     * 🜂 REQUEST PATH — must return in < 500ms.
+     * No network calls, no heavy syncs. Only DB reads + fast synthetic seed.
+     */
     public function getCandles(int $pairId, string $interval = '1h', int $limit = 500): Collection
     {
         if (!isset($this->intervalSeconds[$interval])) {
@@ -31,31 +36,41 @@ class ChartService
 
         $cacheKey = "candles:{$pairId}:{$interval}:{$limit}";
 
-        return Cache::remember($cacheKey, 30, function () use ($pairId, $interval, $limit) {
-            $pair = TradingPair::find($pairId);
-            if (!$pair) return collect();
+        // 1. Cache hit (< 5ms)
+        $cached = Cache::get($cacheKey);
+        if ($cached instanceof Collection && $cached->count() >= 10) {
+            return $cached;
+        }
 
-            $candles = $this->freshCandles($pairId, $interval, $limit);
-            if ($candles->count() >= 10) {
-                return $this->fillGaps($candles, $interval);
-            }
+        // 2. Fresh from DB (< 50ms typically)
+        $candles = $this->freshCandles($pairId, $interval, $limit);
+        if ($candles->count() >= 10) {
+            $filled = $this->fillGaps($candles, $interval);
+            Cache::put($cacheKey, $filled, 60);
+            return $filled;
+        }
 
-            $this->syncHistoricalData($pair, $interval, $limit);
-            $candles = $this->freshCandles($pairId, $interval, $limit);
-            if ($candles->count() >= 10) {
-                return $this->fillGaps($candles, $interval);
-            }
+        // 3. Aggregate from smaller interval (DB only, < 300ms)
+        $aggregated = $this->aggregateFromSmaller($pairId, $interval, $limit);
+        if ($aggregated->count() >= 10) {
+            Cache::put($cacheKey, $aggregated, 60);
+            return $aggregated;
+        }
 
-            $aggregated = $this->aggregateFromSmaller($pairId, $interval, $limit);
-            if ($aggregated->count() >= 10) {
-                return $aggregated;
-            }
+        // 4. No data — seed synthetic NOW (batched insert, < 1s), return it
+        $this->seedSyntheticCandles($pairId, $interval, $limit);
+        $candles = $this->freshCandles($pairId, $interval, $limit);
+        $filled  = $this->fillGaps($candles, $interval);
+        Cache::put($cacheKey, $filled, 60);
 
-            $this->seedSyntheticCandles($pairId, $interval, $limit);
-            $candles = $this->freshCandles($pairId, $interval, $limit);
+        // 5. Queue real Binance sync — OFF the request path
+        try {
+            Artisan::queue('trading:sync-candles');
+        } catch (\Throwable $e) {
+            Log::warning('Candle sync queue dispatch failed', ['error' => $e->getMessage()]);
+        }
 
-            return $this->fillGaps($candles, $interval);
-        });
+        return $filled;
     }
 
     public function invalidateCache(int $pairId, ?string $interval = null): void
@@ -172,6 +187,9 @@ class ChartService
         return collect();
     }
 
+    /**
+     * Called from the scheduler + queue worker — NOT from the request path.
+     */
     public function syncHistoricalData(TradingPair $pair, string $interval = '1h', int $limit = 500): void
     {
         try {
@@ -219,10 +237,6 @@ class ChartService
         }
     }
 
-    /**
-     * PUBLIC method — called by TradingCandleSeeder and AllIntervalsCandleSeeder.
-     * Generates synthetic random-walk candles for testing / fresh installs.
-     */
     public function seedSyntheticCandles(int $pairId, string $interval, int $limit): void
     {
         $step = $this->intervalSeconds[$interval] ?? 3600;
@@ -263,12 +277,21 @@ class ChartService
             $lastClose = $close;
         }
 
+        // Insert in chunks — upsert to tolerate retries
         foreach (array_chunk($rows, 200) as $chunk) {
-            TradingCandle::insert($chunk);
+            TradingCandle::upsert(
+                $chunk,
+                ['pair_id', 'interval', 'open_time'],
+                ['open', 'high', 'low', 'close', 'volume', 'close_time', 'updated_at']
+            );
         }
 
         $this->invalidateCache($pairId, $interval);
 
-        Log::info('ChartService: synthetic candles seeded', ['pair_id' => $pairId, 'interval' => $interval, 'count' => $limit]);
+        Log::info('ChartService: synthetic candles seeded', [
+            'pair_id' => $pairId,
+            'interval' => $interval,
+            'count' => $limit,
+        ]);
     }
 }
