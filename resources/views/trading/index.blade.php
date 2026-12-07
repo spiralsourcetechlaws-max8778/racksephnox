@@ -151,7 +151,7 @@
     </div>
 </div>
 
-<script src="https://cdn.jsdelivr.net/npm/klinecharts@9.8.10/dist/klinecharts.min.js"></script>
+<script src="{{ asset('js/klinecharts.min.js') }}"></script>
 <script>
 (function () {
     'use strict';
