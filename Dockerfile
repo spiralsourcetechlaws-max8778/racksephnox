@@ -28,17 +28,22 @@ RUN cp -n public/build/.vite/manifest.json public/build/manifest.json 2>/dev/nul
 # ─── Stage 3: Runtime ───
 FROM php:8.4-fpm-bookworm AS runtime
 
+# 🜂 CACHE BUST: Forces Render to rebuild extensions when this changes
+ARG CACHEBUST=2
+
 # Copy Composer binary for autoloader generation
 COPY --from=vendor /usr/bin/composer /usr/local/bin/composer
 
 # Use mlocati's extension installer for reliable build
 COPY --from=mlocati/php-extension-installer:latest /usr/bin/install-php-extensions /usr/local/bin/
 
-# Install PHP extensions (Postgres required, SQLite optional/fallback)
+# Install PHP extensions (Postgres, SQLite fallback, Reverb pcntl/posix)
 RUN install-php-extensions \
         pdo_pgsql \
         pgsql \
         pdo_sqlite \
+        pcntl \
+        posix \
         bcmath \
         ctype \
         fileinfo \
@@ -69,6 +74,9 @@ COPY docker/supervisord.conf /etc/supervisord.conf
 COPY docker/php/opcache.ini /usr/local/etc/php/conf.d/opcache.ini
 COPY docker/php/99-production.ini /usr/local/etc/php/conf.d/99-production.ini
 
+# 🜂 CRITICAL: Overwrite the default FPM pool to fix max_children
+COPY docker/php/fpm-pool.conf /usr/local/etc/php-fpm.d/www.conf
+
 # Use production PHP config
 RUN mv "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini"
 
@@ -82,7 +90,7 @@ COPY --from=frontend /app/public/build ./public/build
 # Optimized autoloader
 RUN composer dump-autoload --optimize --classmap-authoritative --no-scripts
 
-# Permissions + fallback SQLite creation (in case of local testing)
+# Permissions + fallback SQLite creation
 RUN mkdir -p \
         storage/framework/sessions \
         storage/framework/views \
@@ -106,7 +114,6 @@ RUN chmod +x /usr/local/bin/entrypoint.sh
 
 EXPOSE 10000
 
-# Make sure your Laravel app has a /health route, or change this to /up
 HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
     CMD curl -f http://localhost:10000/health || exit 1
 
