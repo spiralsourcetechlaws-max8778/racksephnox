@@ -223,3 +223,9 @@ Route::prefix('v1/lottery')->group(function () {
 // 🜂 USSD WEBHOOK (For Feature Phones)
 // Route: POST /api/ussd/callback
 Route::post('/ussd/callback', [\App\Http\Controllers\Api\UssdController::class, 'handle'])->middleware('at.ip');
+
+// 🜂 Friendly GET fallback for browser testing
+Route::get('/ussd/callback', function () {
+    return response("Racksephnox USSD Endpoint is active. Awaiting POST from Africa's Talking.", 200)
+        ->header('Content-Type', 'text/plain');
+});
