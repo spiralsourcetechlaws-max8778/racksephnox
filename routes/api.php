@@ -220,12 +220,24 @@ Route::prefix('v1/lottery')->group(function () {
     });
 });
 
-// 🜂 USSD WEBHOOK (For Feature Phones)
-// Route: POST /api/ussd/callback
-Route::post('/ussd/callback', [\App\Http\Controllers\Api\UssdController::class, 'handle'])->middleware('at.ip');
 
-// 🜂 Friendly GET fallback for browser testing
+
+// ═══════════════════════════════════════════════════════════
+//  USSD — Africa's Talking Integration
+//  Feature phone access via *384*50280#
+// ═══════════════════════════════════════════════════════════
+
+Route::post('/ussd/callback', [\App\Http\Controllers\Api\UssdController::class, 'handle'])
+    ->middleware('at.ip')
+    ->name('ussd.callback');
+
+Route::post('/ussd/events', [\App\Http\Controllers\Api\UssdController::class, 'handleEvent'])
+    ->middleware('at.ip')
+    ->name('ussd.events');
+
 Route::get('/ussd/callback', function () {
-    return response("Racksephnox USSD Endpoint is active. Awaiting POST from Africa's Talking.", 200)
-        ->header('Content-Type', 'text/plain');
-});
+    return response(
+        "Racksephnox USSD endpoint is active. Waiting for POST from Africa's Talking.",
+        200
+    )->header('Content-Type', 'text/plain');
+})->name('ussd.callback.health');
