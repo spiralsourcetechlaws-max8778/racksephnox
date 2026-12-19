@@ -3,7 +3,7 @@
 use Illuminate\Support\Str;
 
 return [
-    'default' => env('CACHE_DRIVER', 'file'),
+    'default' => env('CACHE_STORE', env('CACHE_DRIVER', 'file')),
     'stores' => [
         'apc' => ['driver' => 'apc'],
         'array' => ['driver' => 'array', 'serialize' => false],

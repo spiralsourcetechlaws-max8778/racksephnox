@@ -75,7 +75,20 @@ class MachineService
             );
         }
 
-        return DB::transaction(function () use ($user, $machine, $vip, $amount, $wallet) {
+        return DB::transaction(function () use ($user, $machine, $vip, $amount) {
+            // Lock user row — serializes concurrent investments (USSD retries, API double-click)
+            $lockedUser = User::whereKey($user->id)->lockForUpdate()->firstOrFail();
+            $wallet = $lockedUser->wallet;
+            if (!$wallet) {
+                throw new RuntimeException('Wallet not found. Contact support.');
+            }
+            if ((float) $wallet->balance < $amount) {
+                throw new RuntimeException(
+                    'Insufficient balance. Your wallet: KES ' . number_format((float) $wallet->balance, 2)
+                    . ', required: KES ' . number_format($amount, 2)
+                );
+            }
+
             $wallet->debit($amount, "Machine investment: {$machine->name} · VIP {$vip->level}", 'machine_investment');
 
             $days        = (int) ($machine->duration_days ?: self::CYCLE_DAYS);

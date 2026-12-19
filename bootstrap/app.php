@@ -69,6 +69,15 @@ return Application::configure(basePath: dirname(__DIR__))
         // ─── Housekeeping ───────────────────────────────────
         $schedule->command('cache:prune-stale-tags')->hourly();
 
+        // ─── USSD housekeeping ──────────────────────────────
+        $schedule->call(function () {
+            \App\Models\UssdPinFailure::prune(60);
+        })->hourly()->name('ussd-pin-failures-prune')->withoutOverlapping();
+
+        $schedule->call(function () {
+            \App\Models\UssdSession::where('expires_at', '<', now()->subDays(7))->delete();
+        })->daily()->name('ussd-sessions-prune')->withoutOverlapping();
+
         // ─── M-Pesa reconciliation (query stuck STK) ────────
         $schedule->command('mpesa:reconcile')->everyTenMinutes();
     })

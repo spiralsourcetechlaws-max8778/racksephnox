@@ -14,7 +14,7 @@ class User extends Authenticatable
     use HasApiTokens, HasFactory, Notifiable;
 
     protected $fillable = [
-        'name', 'email', 'phone', 'password', 'referral_code', 'referred_by',
+        'name', 'email', 'phone', 'password', 'transaction_pin', 'referral_code', 'referred_by',
         'kyc_status', 'is_active',
         'two_factor_secret', 'two_factor_recovery_codes', 'two_factor_confirmed_at',
         'is_admin', 'admin_role', 'kyc_level', 'is_verified', 'onboarding_completed',

@@ -32,8 +32,24 @@ class VerifyAfricasTalkingIp
             return $next($request);
         }
 
-        if (!in_array($request->ip(), $allowedIps)) {
-            \Log::warning('Blocked unauthorized USSD IP', ['ip' => $request->ip()]);
+        // Behind Render's proxy, $request->ip() returns the proxy's IP unless
+        // TrustProxies is configured. Read X-Forwarded-For's leftmost entry —
+        // that's the original client IP (Africa's Talking) as Render receives it.
+        //
+        // CAVEAT: IP-based auth is spoofable via X-Forwarded-For. AT does not
+        // sign requests. Phase 2 adds rate limiting + monitoring as compensating
+        // controls. Do not rely on this middleware alone for security.
+        $forwarded = $request->header('X-Forwarded-For');
+        $clientIp = $forwarded
+            ? trim(explode(',', $forwarded)[0])
+            : $request->ip();
+
+        if (!in_array($clientIp, $allowedIps)) {
+            \Log::warning('Blocked unauthorized USSD IP', [
+                'client_ip' => $clientIp,
+                'remote'    => $request->ip(),
+                'xff'       => $forwarded,
+            ]);
             return response('Unauthorized', 403);
         }
 

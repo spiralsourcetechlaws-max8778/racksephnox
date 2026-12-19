@@ -241,3 +241,7 @@ Route::get('/ussd/callback', function () {
         200
     )->header('Content-Type', 'text/plain');
 })->name('ussd.callback.health');
+
+// Health check — DB connectivity, cache driver, AT creds, schema tables
+Route::get('/health/ussd', [\App\Http\Controllers\Api\UssdController::class, 'health'])
+    ->name('ussd.health');
