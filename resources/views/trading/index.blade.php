@@ -549,14 +549,31 @@
         }
 
         try {
-            window.Echo.channel('btc-price')
+            // 🜂 CHANNEL: matches BtcPriceUpdated::broadcastOn() → 'trading'
+            // 🜂 EVENT:   matches BtcPriceUpdated::broadcastAs() → 'BtcPriceUpdated' (dot prefix)
+            // 🜂 FIELDS:  price_kes, price_usd, recorded_at
+            window.Echo.channel('trading')
                 .listen('.BtcPriceUpdated', (e) => {
-                    const kes = e.kes ?? (e.usd * 130);
+                    const kes = Number(e?.price_kes ?? 0);
+                    const usd = Number(e?.price_usd ?? 0);
+
+                    if (!Number.isFinite(kes) || kes <= 0) {
+                        console.warn('[WS] Invalid price payload', e);
+                        return;
+                    }
+
                     updateHeaderPrice(kes);
 
-                    // 🜂 Invalidate candle cache — next poll will fetch fresh
+                    // 🜂 Invalidate candle cache so next poll fetches the new candle
                     candleCache.delete(state.currentInterval);
+
+                    console.log('[WS] Live price push:', { kes, usd, at: e.recorded_at });
+                })
+                .error((err) => {
+                    console.warn('[WS] Channel error:', err);
                 });
+
+            console.log('[WS] Subscribed to trading channel, awaiting BtcPriceUpdated events');
 
             console.log('[WS] Subscribed to btc-price channel');
         } catch (e) {

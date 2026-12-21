@@ -14,11 +14,13 @@ class RouteServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        // Fixed the syntax error in the RateLimiter configuration
         RateLimiter::for('api', function (Request $request) {
+            return Limit::perMinute(60)->by($request->user()?->id ?: $request->ip());
+        });
+
         RateLimiter::for('api_auth', function (Request $request) {
             return Limit::perMinute(10)->by($request->ip());
-        });
-            return Limit::perMinute(60)->by($request->user()?->id ?: $request->ip());
         });
 
         $this->routes(function () {
