@@ -388,3 +388,8 @@ public/hot
 *.sql
 neon-backup-*
 migrate-sqlite-to-neon.php
+
+# Backup files from patch operations
+*.bak
+*.bak.*
+*.bak.pre-*
