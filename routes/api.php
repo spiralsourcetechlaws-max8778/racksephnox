@@ -245,3 +245,8 @@ Route::get('/ussd/callback', function () {
 // Health check — DB connectivity, cache driver, AT creds, schema tables
 Route::get('/health/ussd', [\App\Http\Controllers\Api\UssdController::class, 'health'])
     ->name('ussd.health');
+
+// Africa's Talking Airtime Status Callback
+Route::post('/airtime/callback', [\App\Http\Controllers\Api\AirtimeController::class, 'statusCallback'])
+    ->middleware('at.ip')
+    ->name('airtime.callback');
